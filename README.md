@@ -1,82 +1,100 @@
 # Teka
 
-Teka is an app launcher for Arch Linux written in C with GTK 4. It reads
-visible `.desktop` entries from the XDG application directories, including
-Flatpak exports listed in `XDG_DATA_DIRS`, and shortcuts on your Desktop.
-Desktop shortcuts with missing executables or failed `TryExec` checks are
-skipped. Search matches names, keywords, and desktop IDs regardless of case
-or accents.
+![Teka icon](data/local.teka.Launcher.svg)
 
-## Run locally
+Teka is a keyboard-driven launcher for Arch Linux, built with C and GTK 4.
+Search for apps, Desktop shortcuts, and standalone AppImages, or use commands
+for media playback, system volume, and web search. The translucent launcher
+exits when dismissed, freeing its window resources between uses.
+
+## Install on Arch Linux
+
+Build and install the package from the source directory.
+
+```sh
+makepkg --syncdeps --install
+```
+
+Run `teka` to open the launcher or `teka --key` to choose a global shortcut.
+If the dependencies are already installed, you can build and run Teka locally.
 
 ```sh
 make
 ./build/teka
 ```
 
-Type to search. Press Tab to complete the first result. Use the arrow keys to
-select an app, Enter or a click to open
-it, and Esc to hide the launcher. The launcher also hides when it loses focus.
-Run the same command to toggle the window
-or use `./build/teka --quit` to exit. Use `./build/teka --list [query]` to
-search from the terminal.
+## Find and open apps
+
+| Key | Action |
+| --- | --- |
+| Up / Down | Select a result |
+| Tab | Complete the first result |
+| Enter | Open the selected app or run a command |
+| Esc | Close the launcher |
+
+Typing filters results by name, keyword, or desktop ID, regardless of case or
+accents. The catalog includes visible XDG application entries, exported Flatpak
+entries, and `.desktop` shortcuts on the Desktop. Shortcuts with missing
+executables or failed `TryExec` checks are skipped.
+
+Run `teka --list` to print the catalog or `teka --list "file manager"` to
+filter it from the terminal. Running `teka` again while the window is open
+closes it. The window also closes when it loses focus.
 
 On X11 and XWayland, Teka requests the center of the monitor under the pointer.
-On native Wayland, the compositor places the window. The panel is translucent
-and the area around it is transparent in sessions with a compositor.
-
-## Arch package
-
-```sh
-makepkg
-sudo pacman -U ./teka-0.5.0-5-x86_64.pkg.tar.zst
-```
-
-After installing, run `teka` from the terminal.
+On native Wayland, the compositor controls window placement.
 
 ## AppImages
 
-Teka discovers AppImages in the `Applications` and `AppImages` folders in
-your home directory, and in your Downloads and Desktop folders. It checks
-subfolders in the background when the launcher opens. Search by the file name
-or search for `AppImage` to see standalone results. An AppImage needs execute
-permission to open.
+Teka scans `~/Applications`, `~/AppImages`, Downloads, Desktop, and their
+subfolders in the background. Search for the file name or type `AppImage` to
+list standalone results. An AppImage needs execute permission to open.
 
-To use different folders, start Teka with a colon-separated list of absolute
-paths:
+To scan different folders, set `TEKA_APPIMAGE_DIRS` to a colon-separated list of absolute paths.
 
 ```sh
-TEKA_APPIMAGE_DIRS="/path/to/apps:/path/to/other-apps" teka
+TEKA_APPIMAGE_DIRS="$HOME/PortableApps:$HOME/Downloads" teka
 ```
-
-If Teka is already running, quit it first with `teka --quit` so the new
-instance picks up the list.
 
 ## Commands
 
-Type `!` in Teka to see all commands. Type a command or select it from the
-list, then press Enter. Teka prefers a playing MPRIS player that supports the
-requested action.
+Type `!` to list commands. Press Tab to complete a command and Enter to run it.
 
-- `!play/pause` starts, pauses, or resumes playback. Use `!stop` to stop.
-- `!next` and `!previous` change tracks.
-- `!forward` and `!rewind` skip 10 seconds.
-- `!volume 20` sets the default system audio output to 20%. Use any whole number from 0 to 100.
+| Command | Action |
+| --- | --- |
+| `!web` | Open the default web browser |
+| `!web Arch Linux audio` | Search Google in the default browser |
+| `!play/pause` | Start, pause, or resume playback |
+| `!stop` | Stop playback |
+| `!next` / `!previous` | Change tracks |
+| `!forward` / `!rewind` | Skip forward or back by 10 seconds |
+| `!volume 20` | Set the default audio output to 20% |
+
+Playback commands use MPRIS and prefer a playing application that supports the
+action. System volume accepts whole numbers from 0 to 100 and uses a
+PulseAudio-compatible audio server.
 
 ## Global shortcut
 
-Run `teka --key`, press a key or combination, then click **Confirm**. To
-provide a combination from the terminal, use `teka --shortcut "Ctrl + L"`.
-Spaces around `+` and the order of the keys are optional.
+Run `teka --key`, press a key or combination, and click **Confirm**. You can
+also propose a combination from the terminal.
 
-Teka uses the desktop's XDG Global Shortcuts portal when using the portable
-backend. The desktop may show a permission dialog. Once it assigns the
-shortcut, Teka starts its shortcut listener at login. The launcher window
-opens only when requested. GNOME uses its native shortcut registration, so
-its existing shortcuts continue to work.
+```sh
+teka --shortcut "Ctrl + L"
+```
 
-If a session offers neither a compatible portal nor native registration,
-assign `teka` from that desktop's keyboard settings. Desktops may reserve
-certain keys or combinations, including modifiers pressed alone.
+GNOME uses native shortcut registration. Other sessions can use the XDG Global
+Shortcuts portal when their desktop provides it. The portal may ask for
+confirmation and uses a background shortcut listener that starts at login.
+On sessions without supported registration, bind `teka` in the desktop's
+keyboard settings. Each desktop can reserve particular shortcuts.
 
-Run `make test` to check search and shortcuts. Run `make test-media` to check media controls on an isolated D-Bus session.
+## Tests
+
+```sh
+make test
+make test-media
+```
+
+The catalog and shortcut tests use temporary fixtures. The media tests use a
+separate D-Bus session and a simulated audio control.

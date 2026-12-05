@@ -31,7 +31,8 @@ typedef struct {
 
 static const char style[] =
     "window.teka { background: transparent; box-shadow: none; }"
-    ".panel { background: rgba(56, 40, 32, 0.80); color: #f4f5f8;"
+    ".panel { background: linear-gradient(to bottom, rgba(24,68,130,0.80),"
+    " rgba(9,24,49,0.80) 56%, rgba(0,0,0,0.80)); color: #f4f5f8;"
     " border: 1px solid rgba(255,255,255,0.18); border-radius: 20px;"
     " box-shadow: 0 8px 18px rgba(0,0,0,0.42); }"
     ".query-bar { padding: 13px 19px; border-bottom: 1px solid rgba(255,255,255,0.12); }"
@@ -43,6 +44,12 @@ static const char style[] =
     ".results row { min-height: 38px; padding: 3px 10px; border-radius: 8px; }"
     ".results row:hover { background: rgba(255,255,255,0.08); }"
     ".results row:selected { background: #345baa; color: white; }"
+    ".results-scroll > scrollbar.vertical { background: transparent;"
+    " border: solid transparent; border-width: 0 0 0 1px; transition: none; }"
+    ".results-scroll > scrollbar.vertical > range > trough > slider {"
+    " min-width: 3px; min-height: 40px; margin: 2px 0;"
+    " border: 1px solid rgba(255,255,255,0.4); border-radius: 10px;"
+    " background: rgba(255,255,255,0.4); background-clip: padding-box; transition: none; }"
     ".status { padding: 10px 19px; color: #d0d4df; }";
 
 static void select_first_result(Launcher *launcher)
@@ -231,8 +238,12 @@ static void media_ready(GObject *source, GAsyncResult *result, gpointer data)
     gboolean success = teka_media_execute_finish(result, &error);
     g_clear_object(&launcher->media_request);
 
-    if (launcher->media_generation != launcher->query_generation
-        || !gtk_widget_get_visible(GTK_WIDGET(launcher->window)))
+    if (!gtk_widget_get_visible(GTK_WIDGET(launcher->window))) {
+        GtkApplication *app = gtk_window_get_application(launcher->window);
+        g_application_quit(G_APPLICATION(app));
+        return;
+    }
+    if (launcher->media_generation != launcher->query_generation)
         return;
     if (success) {
         gtk_widget_set_visible(GTK_WIDGET(launcher->window), FALSE);
@@ -474,6 +485,15 @@ static void window_activation_changed(GtkWindow *window, GParamSpec *property, g
         gtk_widget_set_visible(GTK_WIDGET(window), FALSE);
 }
 
+static void window_visibility_changed(GtkWindow *window, GParamSpec *property, gpointer data)
+{
+    (void)property;
+    Launcher *launcher = data;
+    GtkApplication *app = gtk_window_get_application(window);
+    if (app && !launcher->media_request && !gtk_widget_get_visible(GTK_WIDGET(window)))
+        g_application_quit(G_APPLICATION(app));
+}
+
 static void create_window(GtkApplication *application, Launcher *launcher)
 {
     GtkWindow *window = GTK_WINDOW(gtk_application_window_new(application));
@@ -487,6 +507,7 @@ static void create_window(GtkApplication *application, Launcher *launcher)
     gtk_widget_add_css_class(GTK_WIDGET(window), "teka");
     g_signal_connect(window, "realize", G_CALLBACK(prepare_x11), NULL);
     g_signal_connect(window, "notify::is-active", G_CALLBACK(window_activation_changed), NULL);
+    g_signal_connect(window, "notify::visible", G_CALLBACK(window_visibility_changed), launcher);
 
     g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
     gtk_css_provider_load_from_string(css, style);
@@ -516,6 +537,7 @@ static void create_window(GtkApplication *application, Launcher *launcher)
     gtk_box_append(GTK_BOX(panel), bar);
 
     launcher->scroll = GTK_SCROLLED_WINDOW(gtk_scrolled_window_new());
+    gtk_widget_add_css_class(GTK_WIDGET(launcher->scroll), "results-scroll");
     gtk_widget_set_vexpand(GTK_WIDGET(launcher->scroll), TRUE);
     gtk_scrolled_window_set_policy(launcher->scroll, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     launcher->list = GTK_LIST_BOX(gtk_list_box_new());

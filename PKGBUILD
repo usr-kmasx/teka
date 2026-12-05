@@ -1,6 +1,6 @@
 pkgname=teka
 pkgver=0.5.0
-pkgrel=5
+pkgrel=9
 pkgdesc='Lightweight graphical launcher for installed desktop applications'
 arch=('x86_64')
 depends=('gdk-pixbuf2' 'glib2' 'glibc' 'gtk4' 'libpulse' 'libx11' 'libportal>=0.11')
