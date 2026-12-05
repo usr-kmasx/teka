@@ -52,6 +52,106 @@ static int compare_apps(gconstpointer a, gconstpointer b)
     return order ? order : g_strcmp0(teka_app_id(left), teka_app_id(right));
 }
 
+static void append_desktop_app(GPtrArray *catalog, GHashTable *integrated, GAppInfo *info)
+{
+    GDesktopAppInfo *desktop = G_DESKTOP_APP_INFO(info);
+    const char * const *keywords = g_desktop_app_info_get_keywords(desktop);
+    g_autofree char *tags = keywords ? g_strjoinv(" ", (char **)keywords) : g_strdup("");
+    const char *name = g_app_info_get_display_name(info);
+    const char *generic = g_desktop_app_info_get_generic_name(desktop);
+    const char *id = g_app_info_get_id(info);
+    g_autofree char *fields = g_strdup_printf("%s %s %s %s %s",
+        name, g_app_info_get_name(info), id ? id : "", generic ? generic : "", tags);
+
+    TekaApp *app = g_new0(TekaApp, 1);
+    app->info = g_object_ref(info);
+    app->name = g_strdup(name);
+    app->name_key = search_key(name);
+    app->search_key = search_key(fields);
+    g_ptr_array_add(catalog, app);
+
+    const char *command = g_app_info_get_commandline(info);
+    g_auto(GStrv) argv = NULL;
+    if (command && g_shell_parse_argv(command, NULL, &argv, NULL)
+        && g_path_is_absolute(argv[0]) && teka_appimage_name_matches(argv[0])) {
+        char *resolved = realpath(argv[0], NULL);
+        if (resolved)
+            g_hash_table_add(integrated, resolved);
+    }
+}
+
+static gboolean shortcut_has_target(GDesktopAppInfo *desktop)
+{
+    GAppInfo *info = G_APP_INFO(desktop);
+    const char *command = g_app_info_get_commandline(info);
+    gboolean dbus = g_desktop_app_info_get_boolean(desktop, "DBusActivatable");
+    g_autofree char *directory = g_desktop_app_info_get_string(desktop, "Path");
+    if (directory && *directory && !g_file_test(directory, G_FILE_TEST_IS_DIR))
+        return FALSE;
+    if (!command || !*command)
+        return dbus;
+
+    // GIO validates the outer executable and TryExec when loading the desktop file.
+    g_auto(GStrv) args = NULL;
+    if (!g_shell_parse_argv(command, NULL, &args, NULL))
+        return FALSE;
+    if (!g_str_equal(args[0], "env") && !g_str_equal(args[0], "/usr/bin/env")
+        && !g_str_equal(args[0], "/bin/env"))
+        return TRUE;
+
+    // Check common env wrappers without interpreting arbitrary commands or shell code.
+    guint i = 1;
+    if (g_strcmp0(args[i], "--") == 0)
+        i++;
+    while (args[i] && args[i][0] != '-' && strchr(args[i], '='))
+        i++;
+    const char *target = args[i];
+    if (!target)
+        return FALSE;
+    if (!g_path_is_absolute(target))
+        return TRUE;
+
+    return g_file_test(target, G_FILE_TEST_IS_REGULAR)
+        && g_file_test(target, G_FILE_TEST_IS_EXECUTABLE);
+}
+
+static void append_desktop_shortcuts(GPtrArray *catalog, GHashTable *integrated)
+{
+    const char *path = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
+    if (!path || !g_path_is_absolute(path) || g_str_equal(path, g_get_home_dir()))
+        return;
+
+    g_autoptr(GDir) directory = g_dir_open(path, 0, NULL);
+    if (!directory)
+        return;
+
+    const char *name;
+    while ((name = g_dir_read_name(directory))) {
+        if (name[0] == '.' || !g_str_has_suffix(name, ".desktop"))
+            continue;
+
+        g_autofree char *filename = g_build_filename(path, name, NULL);
+        if (!g_file_test(filename, G_FILE_TEST_IS_REGULAR))
+            continue;
+
+        g_autoptr(GDesktopAppInfo) shortcut = g_desktop_app_info_new_from_filename(filename);
+        if (!shortcut || g_desktop_app_info_get_is_hidden(shortcut)
+            || !g_app_info_should_show(G_APP_INFO(shortcut)) || !shortcut_has_target(shortcut))
+            continue;
+
+        g_autoptr(GDesktopAppInfo) registered = g_desktop_app_info_new(name);
+        GAppInfo *info = G_APP_INFO(shortcut);
+        if (registered && g_app_info_should_show(G_APP_INFO(registered))
+            && g_strcmp0(g_app_info_get_commandline(info),
+                        g_app_info_get_commandline(G_APP_INFO(registered))) == 0
+            && g_strcmp0(g_app_info_get_display_name(info),
+                        g_app_info_get_display_name(G_APP_INFO(registered))) == 0)
+            continue;
+
+        append_desktop_app(catalog, integrated, info);
+    }
+}
+
 GPtrArray *teka_catalog_load(GStrv appimages)
 {
     GPtrArray *catalog = g_ptr_array_new_with_free_func(app_free);
@@ -60,34 +160,11 @@ GPtrArray *teka_catalog_load(GStrv appimages)
 
     for (GList *item = entries; item; item = item->next) {
         GAppInfo *info = item->data;
-        if (!G_IS_DESKTOP_APP_INFO(info) || !g_app_info_should_show(info))
-            continue;
-
-        GDesktopAppInfo *desktop = G_DESKTOP_APP_INFO(info);
-        const char * const *keywords = g_desktop_app_info_get_keywords(desktop);
-        g_autofree char *tags = keywords ? g_strjoinv(" ", (char **)keywords) : g_strdup("");
-        const char *name = g_app_info_get_display_name(info);
-        const char *generic = g_desktop_app_info_get_generic_name(desktop);
-        g_autofree char *fields = g_strdup_printf("%s %s %s %s %s",
-            name, g_app_info_get_name(info), g_app_info_get_id(info),
-            generic ? generic : "", tags);
-
-        TekaApp *app = g_new0(TekaApp, 1);
-        app->info = g_object_ref(info);
-        app->name = g_strdup(name);
-        app->name_key = search_key(name);
-        app->search_key = search_key(fields);
-        g_ptr_array_add(catalog, app);
-
-        const char *command = g_app_info_get_commandline(info);
-        g_auto(GStrv) argv = NULL;
-        if (command && g_shell_parse_argv(command, NULL, &argv, NULL)
-            && g_path_is_absolute(argv[0]) && teka_appimage_name_matches(argv[0])) {
-            char *resolved = realpath(argv[0], NULL);
-            if (resolved)
-                g_hash_table_add(integrated, resolved);
-        }
+        if (G_IS_DESKTOP_APP_INFO(info) && g_app_info_should_show(info))
+            append_desktop_app(catalog, integrated, info);
     }
+    g_list_free_full(entries, g_object_unref);
+    append_desktop_shortcuts(catalog, integrated);
 
     for (guint i = 0; appimages && appimages[i]; i++) {
         if (g_hash_table_contains(integrated, appimages[i]))
@@ -104,7 +181,6 @@ GPtrArray *teka_catalog_load(GStrv appimages)
         g_ptr_array_add(catalog, app);
     }
 
-    g_list_free_full(entries, g_object_unref);
     g_ptr_array_sort(catalog, compare_apps);
     return catalog;
 }

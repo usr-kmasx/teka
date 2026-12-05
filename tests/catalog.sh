@@ -5,9 +5,12 @@ fixture=$(mktemp -d /tmp/teka-catalog.XXXXXX)
 trap 'rm -rf -- "$fixture"' EXIT
 export XDG_DATA_HOME="$fixture/user"
 export XDG_DATA_DIRS="$fixture/system:$fixture/flatpak"
+export XDG_CONFIG_HOME="$fixture/config"
 export XDG_CURRENT_DESKTOP=GNOME
 export TEKA_APPIMAGE_DIRS="$fixture/AppImages"
 mkdir -p "$XDG_DATA_HOME/applications" "$fixture/system/applications" "$fixture/flatpak/applications"
+mkdir -p "$XDG_CONFIG_HOME" "$fixture/Desktop"
+printf 'XDG_DESKTOP_DIR="%s/Desktop"\n' "$fixture" >"$XDG_CONFIG_HOME/user-dirs.dirs"
 
 desktop() {
     local directory=$1 id=$2 name=$3
@@ -50,3 +53,21 @@ test "$("$launcher" --list viewer)" = "$(printf 'Integrated Viewer\tintegrated.d
 test -z "$("$launcher" --list fake)"
 test -z "$("$launcher" --list hidden)"
 printf 'AppImage discovery and duplicate handling: OK\n'
+
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Desktop Shortcut' \
+    'Exec=/usr/bin/true --desktop' 'Keywords=fixture;' >"$fixture/Desktop/shortcut.desktop"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Missing Target' \
+    "Exec=$fixture/removed" >"$fixture/Desktop/missing.desktop"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Missing TryExec Target' \
+    'Exec=/usr/bin/true' "TryExec=$fixture/removed" >"$fixture/Desktop/try-exec.desktop"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Missing Wrapped Target' \
+    "Exec=/usr/bin/env TEKA_FIXTURE=1 $fixture/removed" >"$fixture/Desktop/wrapped.desktop"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Blank Shortcut' \
+    >"$fixture/Desktop/blank.desktop"
+cp "$XDG_DATA_HOME/applications/editor.desktop" "$fixture/Desktop/editor.desktop"
+
+test "$("$launcher" --list 'desktop fixture')" = "$(printf 'Desktop Shortcut\tshortcut.desktop')"
+test "$("$launcher" --list 'editor local')" = "$(printf 'Éditor Local\teditor.desktop')"
+test -z "$("$launcher" --list 'missing target')"
+test -z "$("$launcher" --list 'blank shortcut')"
+printf 'Desktop shortcuts and missing targets: OK\n'

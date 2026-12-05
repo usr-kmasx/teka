@@ -79,6 +79,37 @@ static void fill_command_results(Launcher *launcher, const char *query)
     select_first_result(launcher);
 }
 
+static GtkWidget *create_result_icon(GIcon *icon)
+{
+    GtkWidget *image = NULL;
+    if (G_IS_FILE_ICON(icon)) {
+        GFile *file = g_file_icon_get_file(G_FILE_ICON(icon));
+        g_autofree char *path = g_file_get_path(file);
+        const char *extension = path ? strrchr(path, '.') : NULL;
+        if (extension && g_ascii_strcasecmp(extension, ".ico") == 0) {
+            // Render Windows shortcut icons as textures instead of asking the icon theme.
+            g_autoptr(GdkPixbuf) pixbuf = gdk_pixbuf_new_from_file_at_scale(path, 24, 24, TRUE, NULL);
+            if (pixbuf) {
+                g_autoptr(GBytes) pixels = gdk_pixbuf_read_pixel_bytes(pixbuf);
+                GdkMemoryFormat format = gdk_pixbuf_get_has_alpha(pixbuf)
+                    ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8;
+                g_autoptr(GdkTexture) texture = gdk_memory_texture_new(
+                    gdk_pixbuf_get_width(pixbuf), gdk_pixbuf_get_height(pixbuf), format,
+                    pixels, gdk_pixbuf_get_rowstride(pixbuf));
+                image = gtk_image_new_from_paintable(GDK_PAINTABLE(texture));
+            } else {
+                icon = NULL;
+            }
+        }
+    }
+
+    if (!image)
+        image = icon ? gtk_image_new_from_gicon(icon)
+                     : gtk_image_new_from_icon_name("application-x-executable");
+    gtk_image_set_pixel_size(GTK_IMAGE(image), 24);
+    return image;
+}
+
 static void fill_results(Launcher *launcher)
 {
     gtk_list_box_remove_all(launcher->list);
@@ -101,10 +132,7 @@ static void fill_results(Launcher *launcher)
         GtkListBoxRow *row = GTK_LIST_BOX_ROW(gtk_list_box_row_new());
         GtkWidget *content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
         GIcon *icon = app->info ? g_app_info_get_icon(app->info) : NULL;
-        GtkWidget *image = icon ? gtk_image_new_from_gicon(icon)
-                                : gtk_image_new_from_icon_name("application-x-executable");
-        gtk_image_set_pixel_size(GTK_IMAGE(image), 24);
-        gtk_box_append(GTK_BOX(content), image);
+        gtk_box_append(GTK_BOX(content), create_result_icon(icon));
 
         GtkWidget *name = gtk_label_new(app->name);
         gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
@@ -530,9 +558,10 @@ static void activate(GtkApplication *application, gpointer data)
         g_autoptr(GTask) scan = g_task_new(NULL, launcher->appimage_scan, appimages_ready, launcher);
         g_task_run_in_thread(scan, scan_appimages);
     }
+    launcher->dirty = TRUE;
     if (*gtk_editable_get_text(GTK_EDITABLE(launcher->entry)))
         gtk_editable_set_text(GTK_EDITABLE(launcher->entry), "");
-    else if (!launcher->catalog || launcher->dirty)
+    else
         fill_results(launcher);
     gtk_window_set_focus(launcher->window, GTK_WIDGET(launcher->entry));
     gtk_window_present(launcher->window);

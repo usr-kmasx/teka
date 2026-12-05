@@ -2,8 +2,10 @@
 
 Teka is an app launcher for Arch Linux written in C with GTK 4. It reads
 visible `.desktop` entries from the XDG application directories, including
-Flatpak exports listed in `XDG_DATA_DIRS`. Search matches names, keywords, and
-desktop IDs regardless of case or accents.
+Flatpak exports listed in `XDG_DATA_DIRS`, and shortcuts on your Desktop.
+Desktop shortcuts with missing executables or failed `TryExec` checks are
+skipped. Search matches names, keywords, and desktop IDs regardless of case
+or accents.
 
 ## Run locally
 
@@ -27,7 +29,7 @@ and the area around it is transparent in sessions with a compositor.
 
 ```sh
 makepkg
-sudo pacman -U ./teka-0.5.0-3-x86_64.pkg.tar.zst
+sudo pacman -U ./teka-0.5.0-5-x86_64.pkg.tar.zst
 ```
 
 After installing, run `teka` from the terminal.
