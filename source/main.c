@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "commands.h"
 #include "appimage.h"
 #include "shortcut.h"
 #include <gtk/gtk.h>
@@ -19,6 +20,9 @@ typedef struct {
     GPtrArray *catalog;
     GStrv appimages;
     GCancellable *appimage_scan;
+    GCancellable *media_request;
+    guint query_generation;
+    guint media_generation;
     GAppInfoMonitor *monitor;
     gulong monitor_signal;
     gboolean dirty;
@@ -27,7 +31,7 @@ typedef struct {
 
 static const char style[] =
     "window.teka { background: transparent; box-shadow: none; }"
-    ".panel { background: rgba(25, 28, 35, 0.94); color: #f4f5f8;"
+    ".panel { background: rgba(56, 40, 32, 0.80); color: #f4f5f8;"
     " border: 1px solid rgba(255,255,255,0.18); border-radius: 20px;"
     " box-shadow: 0 8px 18px rgba(0,0,0,0.42); }"
     ".query-bar { padding: 13px 19px; border-bottom: 1px solid rgba(255,255,255,0.12); }"
@@ -41,9 +45,49 @@ static const char style[] =
     ".results row:selected { background: #345baa; color: white; }"
     ".status { padding: 10px 19px; color: #d0d4df; }";
 
+static void select_first_result(Launcher *launcher)
+{
+    gtk_list_box_select_row(launcher->list, gtk_list_box_get_row_at_index(launcher->list, 0));
+    gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(launcher->scroll), 0);
+}
+
+static void fill_command_results(Launcher *launcher, const char *query)
+{
+    gsize count;
+    const TekaCommand *commands = teka_commands(&count);
+    gboolean found = FALSE;
+
+    for (gsize i = 0; i < count; i++) {
+        const TekaCommand *command = &commands[i];
+        if (!teka_command_matches(command, query))
+            continue;
+
+        GtkListBoxRow *row = GTK_LIST_BOX_ROW(gtk_list_box_row_new());
+        GtkWidget *content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+        GtkWidget *image = gtk_image_new_from_icon_name(command->icon);
+        gtk_image_set_pixel_size(GTK_IMAGE(image), 24);
+        gtk_box_append(GTK_BOX(content), image);
+        gtk_box_append(GTK_BOX(content), gtk_label_new(command->name));
+        gtk_list_box_row_set_child(row, content);
+        g_object_set_data(G_OBJECT(row), "teka-command", (gpointer)command);
+        gtk_list_box_append(launcher->list, GTK_WIDGET(row));
+        found = TRUE;
+    }
+
+    gtk_label_set_text(launcher->message, "No commands found");
+    gtk_widget_set_visible(GTK_WIDGET(launcher->message), !found);
+    select_first_result(launcher);
+}
+
 static void fill_results(Launcher *launcher)
 {
     gtk_list_box_remove_all(launcher->list);
+    const char *query = gtk_editable_get_text(GTK_EDITABLE(launcher->entry));
+    if (query[0] == '!') {
+        g_autofree char *command = g_strdup(query);
+        fill_command_results(launcher, g_strchomp(command));
+        return;
+    }
 
     if (launcher->dirty || !launcher->catalog) {
         g_clear_pointer(&launcher->catalog, g_ptr_array_unref);
@@ -51,7 +95,6 @@ static void fill_results(Launcher *launcher)
         launcher->dirty = FALSE;
     }
 
-    const char *query = gtk_editable_get_text(GTK_EDITABLE(launcher->entry));
     g_autoptr(GPtrArray) matches = teka_catalog_search(launcher->catalog, query);
     for (guint i = 0; i < matches->len; i++) {
         TekaApp *app = g_ptr_array_index(matches, i);
@@ -79,8 +122,7 @@ static void fill_results(Launcher *launcher)
 
     gtk_label_set_text(launcher->message, launcher->appimage_scan ? "Looking for AppImages…" : "No apps found");
     gtk_widget_set_visible(GTK_WIDGET(launcher->message), matches->len == 0);
-    gtk_list_box_select_row(launcher->list, gtk_list_box_get_row_at_index(launcher->list, 0));
-    gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(launcher->scroll), 0);
+    select_first_result(launcher);
 }
 
 static void scan_appimages(GTask *task, gpointer source, gpointer task_data,
@@ -109,7 +151,8 @@ static void appimages_ready(GObject *source, GAsyncResult *result, gpointer data
         launcher->dirty = TRUE;
     }
 
-    if (!gtk_widget_get_visible(GTK_WIDGET(launcher->window)))
+    if (!gtk_widget_get_visible(GTK_WIDGET(launcher->window))
+        || gtk_editable_get_text(GTK_EDITABLE(launcher->entry))[0] == '!')
         return;
     if (same) {
         if (g_str_equal(gtk_label_get_text(launcher->message), "Looking for AppImages…"))
@@ -139,27 +182,110 @@ static void catalog_changed(GAppInfoMonitor *monitor, gpointer data)
     (void)monitor;
     Launcher *launcher = data;
     launcher->dirty = TRUE;
-    if (gtk_widget_get_visible(GTK_WIDGET(launcher->window)))
+    if (gtk_widget_get_visible(GTK_WIDGET(launcher->window))
+        && gtk_editable_get_text(GTK_EDITABLE(launcher->entry))[0] != '!')
         fill_results(launcher);
 }
 
 static void search_changed(GtkEditable *entry, gpointer data)
 {
     (void)entry;
-    fill_results(data);
+    Launcher *launcher = data;
+    launcher->query_generation++;
+    fill_results(launcher);
+}
+
+static void media_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    Launcher *launcher = data;
+    g_autoptr(GError) error = NULL;
+    gboolean success = teka_media_execute_finish(result, &error);
+    g_clear_object(&launcher->media_request);
+
+    if (launcher->media_generation != launcher->query_generation
+        || !gtk_widget_get_visible(GTK_WIDGET(launcher->window)))
+        return;
+    if (success) {
+        gtk_widget_set_visible(GTK_WIDGET(launcher->window), FALSE);
+    } else {
+        const char *message = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)
+            ? error->message : "Could not run the command.";
+        gtk_label_set_text(launcher->message, message);
+        gtk_widget_set_visible(GTK_WIDGET(launcher->message), TRUE);
+    }
+}
+
+static void focus_entry_end(GtkEntry *entry)
+{
+    gtk_entry_grab_focus_without_selecting(entry);
+    gtk_editable_set_position(GTK_EDITABLE(entry), -1);
+}
+
+static void run_media_command(Launcher *launcher, const TekaCommand *command)
+{
+    int volume = -1;
+    if (command->kind == TEKA_COMMAND_VOLUME) {
+        GtkEditable *entry = GTK_EDITABLE(launcher->entry);
+        const char *query = gtk_editable_get_text(entry);
+        volume = teka_command_parse_volume(query);
+        if (volume < 0) {
+            g_autofree char *text = g_strdup(query);
+            if (teka_command_matches(command, g_strchomp(text)) && !strchr(text, ' ')) {
+                gtk_editable_set_text(entry, "!volume ");
+                focus_entry_end(launcher->entry);
+            }
+            gtk_label_set_text(launcher->message, "Enter a volume from 0 to 100.");
+            gtk_widget_set_visible(GTK_WIDGET(launcher->message), TRUE);
+            return;
+        }
+    }
+    if (launcher->media_request)
+        return;
+
+    launcher->media_request = g_cancellable_new();
+    launcher->media_generation = launcher->query_generation;
+    gtk_label_set_text(launcher->message, "Controlling media…");
+    gtk_widget_set_visible(GTK_WIDGET(launcher->message), TRUE);
+    teka_media_execute_async(command, volume, launcher->media_request, media_ready, launcher);
+}
+
+static GdkAppLaunchContext *launch_context(Launcher *launcher)
+{
+    GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(launcher->window));
+    GdkAppLaunchContext *context = gdk_display_get_app_launch_context(display);
+    if (launcher->default_renderer)
+        g_app_launch_context_unsetenv(G_APP_LAUNCH_CONTEXT(context), "GSK_RENDERER");
+    return context;
 }
 
 static void launch_row(GtkListBox *list, GtkListBoxRow *row, gpointer data)
 {
     (void)list;
     Launcher *launcher = data;
-    TekaApp *app = g_object_get_data(G_OBJECT(row), "teka-app");
-    GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(launcher->window));
-    g_autoptr(GdkAppLaunchContext) context = gdk_display_get_app_launch_context(display);
-    g_autoptr(GError) error = NULL;
-    if (launcher->default_renderer)
-        g_app_launch_context_unsetenv(G_APP_LAUNCH_CONTEXT(context), "GSK_RENDERER");
+    const TekaCommand *command = g_object_get_data(G_OBJECT(row), "teka-command");
+    if (command) {
+        if (command->kind == TEKA_COMMAND_WEB) {
+            g_autoptr(GdkAppLaunchContext) context = launch_context(launcher);
+            g_autoptr(GError) error = NULL;
+            const char *query = gtk_editable_get_text(GTK_EDITABLE(launcher->entry));
+            if (teka_command_open_web(strpbrk(query, " \t"), G_APP_LAUNCH_CONTEXT(context), &error)) {
+                gtk_widget_set_visible(GTK_WIDGET(launcher->window), FALSE);
+            } else {
+                const char *message = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)
+                    ? error->message : "Could not open the web browser.";
+                gtk_label_set_text(launcher->message, message);
+                gtk_widget_set_visible(GTK_WIDGET(launcher->message), TRUE);
+            }
+        } else {
+            run_media_command(launcher, command);
+        }
+        return;
+    }
 
+    TekaApp *app = g_object_get_data(G_OBJECT(row), "teka-app");
+    g_autoptr(GdkAppLaunchContext) context = launch_context(launcher);
+    g_autoptr(GError) error = NULL;
     if (teka_app_launch(app, G_APP_LAUNCH_CONTEXT(context), &error)) {
         gtk_widget_set_visible(GTK_WIDGET(launcher->window), FALSE);
     } else {
@@ -180,6 +306,29 @@ static void entry_activate(GtkEntry *entry, gpointer data)
         launch_row(launcher->list, row, launcher);
 }
 
+static gboolean complete_first_result(Launcher *launcher)
+{
+    GtkListBoxRow *row = gtk_list_box_get_row_at_index(launcher->list, 0);
+    if (!row)
+        return FALSE;
+
+    GtkEditable *entry = GTK_EDITABLE(launcher->entry);
+    const TekaCommand *command = g_object_get_data(G_OBJECT(row), "teka-command");
+    TekaApp *app = g_object_get_data(G_OBJECT(row), "teka-app");
+    if (command && (command->kind == TEKA_COMMAND_VOLUME || command->kind == TEKA_COMMAND_WEB)) {
+        const char *query = gtk_editable_get_text(entry);
+        if (!teka_command_matches(command, query) || !strpbrk(query, " \t")) {
+            g_autofree char *completion = g_strdup_printf("%s ", command->name);
+            gtk_editable_set_text(entry, completion);
+        }
+    } else {
+        gtk_editable_set_text(entry, command ? command->name : app->name);
+    }
+
+    focus_entry_end(launcher->entry);
+    return TRUE;
+}
+
 static gboolean handle_key(GtkEventControllerKey *controller, guint key, guint code,
                            GdkModifierType modifiers, gpointer data)
 {
@@ -191,6 +340,9 @@ static gboolean handle_key(GtkEventControllerKey *controller, guint key, guint c
         gtk_widget_set_visible(GTK_WIDGET(launcher->window), FALSE);
         return TRUE;
     }
+    if (key == GDK_KEY_Tab && !(modifiers & gtk_accelerator_get_default_mod_mask()))
+        return complete_first_result(launcher);
+
     if ((modifiers & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK))
         || (key != GDK_KEY_Up && key != GDK_KEY_Down))
         return FALSE;
@@ -286,6 +438,14 @@ static void center_x11(GtkWindow *window)
 
 G_GNUC_END_IGNORE_DEPRECATIONS
 
+static void window_activation_changed(GtkWindow *window, GParamSpec *property, gpointer data)
+{
+    (void)property;
+    (void)data;
+    if (!gtk_window_is_active(window))
+        gtk_widget_set_visible(GTK_WIDGET(window), FALSE);
+}
+
 static void create_window(GtkApplication *application, Launcher *launcher)
 {
     GtkWindow *window = GTK_WINDOW(gtk_application_window_new(application));
@@ -298,6 +458,7 @@ static void create_window(GtkApplication *application, Launcher *launcher)
     gtk_window_set_hide_on_close(window, TRUE);
     gtk_widget_add_css_class(GTK_WIDGET(window), "teka");
     g_signal_connect(window, "realize", G_CALLBACK(prepare_x11), NULL);
+    g_signal_connect(window, "notify::is-active", G_CALLBACK(window_activation_changed), NULL);
 
     g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
     gtk_css_provider_load_from_string(css, style);
@@ -413,6 +574,16 @@ int main(int argc, char **argv)
         return list_apps(argc == 3 ? argv[2] : "");
     }
 
+    if (argc == 2 && g_str_equal(argv[1], "--key-listen"))
+        return teka_shortcut_listen();
+
+    if (argc > 1 && g_str_equal(argv[1], "--key")) {
+        if (argc == 2)
+            return teka_shortcut("");
+        g_printerr("Usage: teka --key\n");
+        return 2;
+    }
+
     if (argc > 1 && g_str_has_prefix(argv[1], "--shortcut=")) {
         if (argc == 2)
             return teka_shortcut(argv[1] + sizeof("--shortcut=") - 1);
@@ -440,8 +611,10 @@ int main(int argc, char **argv)
                                   G_OPTION_ARG_NONE, "Quit Teka", NULL);
     g_application_add_main_option(G_APPLICATION(application), "list", 0, 0,
                                   G_OPTION_ARG_NONE, "List or search installed apps", NULL);
+    g_application_add_main_option(G_APPLICATION(application), "key", 0, 0,
+                                  G_OPTION_ARG_NONE, "Open the shortcut editor", NULL);
     g_application_add_main_option(G_APPLICATION(application), "shortcut", 0, 0,
-                                  G_OPTION_ARG_STRING, "Set the global shortcut in GNOME", "[key or combination]");
+                                  G_OPTION_ARG_STRING, "Set the global launcher shortcut", "[key or combination]");
     g_signal_connect(application, "activate", G_CALLBACK(activate), &launcher);
     g_signal_connect(application, "command-line", G_CALLBACK(command_line), &launcher);
     int status = g_application_run(G_APPLICATION(application), argc, argv);
@@ -452,6 +625,10 @@ int main(int argc, char **argv)
     if (launcher.appimage_scan) {
         g_cancellable_cancel(launcher.appimage_scan);
         g_object_unref(launcher.appimage_scan);
+    }
+    if (launcher.media_request) {
+        g_cancellable_cancel(launcher.media_request);
+        g_object_unref(launcher.media_request);
     }
     g_clear_pointer(&launcher.appimages, g_strfreev);
     g_clear_pointer(&launcher.catalog, g_ptr_array_unref);

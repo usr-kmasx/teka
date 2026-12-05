@@ -12,8 +12,10 @@ make
 ./build/teka
 ```
 
-Type to search. Use the arrow keys to select an app, Enter or a click to open
-it, and Esc to hide the launcher. Run the same command to toggle the window
+Type to search. Press Tab to complete the first result. Use the arrow keys to
+select an app, Enter or a click to open
+it, and Esc to hide the launcher. The launcher also hides when it loses focus.
+Run the same command to toggle the window
 or use `./build/teka --quit` to exit. Use `./build/teka --list [query]` to
 search from the terminal.
 
@@ -25,7 +27,7 @@ and the area around it is transparent in sessions with a compositor.
 
 ```sh
 makepkg
-sudo pacman -U ./teka-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./teka-0.5.0-3-x86_64.pkg.tar.zst
 ```
 
 After installing, run `teka` from the terminal.
@@ -48,16 +50,31 @@ TEKA_APPIMAGE_DIRS="/path/to/apps:/path/to/other-apps" teka
 If Teka is already running, quit it first with `teka --quit` so the new
 instance picks up the list.
 
+## Commands
+
+Type `!` in Teka to see all commands. Type a command or select it from the
+list, then press Enter. Teka prefers a playing MPRIS player that supports the
+requested action.
+
+- `!play/pause` starts, pauses, or resumes playback. Use `!stop` to stop.
+- `!next` and `!previous` change tracks.
+- `!forward` and `!rewind` skip 10 seconds.
+- `!volume 20` sets the default system audio output to 20%. Use any whole number from 0 to 100.
+
 ## Global shortcut
 
-On GNOME, run `teka --shortcut ""`, click **Record**, press a key or a
-combination, then click **Save**. You can also enter the binding directly, for
-example `teka --shortcut "F8"` or `teka --shortcut "Ctrl + L"`. Spaces around
-`+` and the order of the keys are optional.
+Run `teka --key`, press a key or combination, then click **Confirm**. To
+provide a combination from the terminal, use `teka --shortcut "Ctrl + L"`.
+Spaces around `+` and the order of the keys are optional.
 
-Single keys can be assigned globally. Choose a free key so the shortcut does
-not take over a key you need for typing. GNOME Shell handles bare modifiers
-such as Super separately. On other desktops, bind the `teka` command using
-the desktop's keyboard settings.
+Teka uses the desktop's XDG Global Shortcuts portal when using the portable
+backend. The desktop may show a permission dialog. Once it assigns the
+shortcut, Teka starts its shortcut listener at login. The launcher window
+opens only when requested. GNOME uses its native shortcut registration, so
+its existing shortcuts continue to work.
 
-Run `make test` to check search and shortcut registration.
+If a session offers neither a compatible portal nor native registration,
+assign `teka` from that desktop's keyboard settings. Desktops may reserve
+certain keys or combinations, including modifiers pressed alone.
+
+Run `make test` to check search and shortcuts. Run `make test-media` to check media controls on an isolated D-Bus session.

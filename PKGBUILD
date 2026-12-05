@@ -1,10 +1,11 @@
 pkgname=teka
-pkgver=0.3.0
-pkgrel=1
+pkgver=0.5.0
+pkgrel=3
 pkgdesc='Lightweight graphical launcher for installed desktop applications'
 arch=('x86_64')
-depends=('glib2' 'glibc' 'gtk4' 'libx11')
+depends=('glib2' 'glibc' 'gtk4' 'libpulse' 'libx11' 'libportal>=0.11')
 makedepends=('pkgconf')
+optdepends=('xdg-desktop-portal: portable global shortcut registration')
 options=('!debug')
 _teka_source_dir="$(pwd -P)"
 

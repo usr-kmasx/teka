@@ -28,6 +28,13 @@ SCHEMAS
 glib-compile-schemas --strict "$GSETTINGS_SCHEMA_DIR"
 
 launcher=${1:-./build/teka}
+if "$launcher" --key extra >"$fixture/log" 2>&1; then
+    printf '%s\n' '--key accepted an unexpected argument.' >&2
+    exit 1
+fi
+[[ $(<"$fixture/log") == 'Usage: teka --key' ]]
+XDG_CURRENT_DESKTOP=OtherDesktop "$launcher" --key-listen
+
 teka="$base.custom-keybinding:$prefix/local-teka-launcher/"
 other="$base.custom-keybinding:$prefix/other/"
 gsettings set "$base" custom-keybindings "['$prefix/other/']"

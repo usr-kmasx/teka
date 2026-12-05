@@ -3,12 +3,12 @@ PKG_CONFIG ?= pkg-config
 PREFIX ?= /usr
 BUILD_DIR ?= build
 CFLAGS ?= -O2
-SOURCES = source/main.c source/catalog.c source/appimage.c source/shortcut.c
+SOURCES = source/main.c source/catalog.c source/appimage.c source/commands.c source/shortcut.c source/shortcut-portal.c
 RESOURCES = $(BUILD_DIR)/teka-resources.c
-HEADERS = source/catalog.h source/appimage.h source/shortcut.h
-PACKAGES = gtk4-x11 gio-unix-2.0 x11
+HEADERS = source/catalog.h source/appimage.h source/commands.h source/shortcut.h source/shortcut-portal.h
+PACKAGES = gtk4-x11 gio-unix-2.0 x11 libportal
 
-.PHONY: all test install clean
+.PHONY: all test test-media install clean
 all: $(BUILD_DIR)/teka
 
 $(RESOURCES): data/teka.gresource.xml data/local.teka.Launcher.svg
@@ -25,10 +25,19 @@ test: all
 	bash tests/catalog.sh "$(BUILD_DIR)/teka"
 	bash tests/shortcut.sh "$(BUILD_DIR)/teka"
 
+$(BUILD_DIR)/test-media: tests/media.c source/commands.c source/commands.h
+	install -d "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -Wall -Wextra -Wpedantic -Isource \
+		$$( $(PKG_CONFIG) --cflags gio-unix-2.0 ) tests/media.c source/commands.c \
+		$(LDFLAGS) $$( $(PKG_CONFIG) --libs gio-unix-2.0 ) -o "$@"
+
+test-media: $(BUILD_DIR)/test-media
+	bash tests/media.sh "$(BUILD_DIR)/test-media"
+
 install: all
 	install -Dm755 "$(BUILD_DIR)/teka" "$(DESTDIR)$(PREFIX)/bin/teka"
 	install -Dm644 data/local.teka.Launcher.desktop "$(DESTDIR)$(PREFIX)/share/applications/local.teka.Launcher.desktop"
 	install -Dm644 data/local.teka.Launcher.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/local.teka.Launcher.svg"
 
 clean:
-	rm -f "$(BUILD_DIR)/teka" "$(RESOURCES)"
+	rm -f "$(BUILD_DIR)/teka" "$(BUILD_DIR)/test-media" "$(RESOURCES)"
