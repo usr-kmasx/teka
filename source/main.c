@@ -1,0 +1,459 @@
+#include "catalog.h"
+#include "appimage.h"
+#include "shortcut.h"
+#include <gtk/gtk.h>
+#include <gdk/x11/gdkx.h>
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+#include <stdio.h>
+#include <locale.h>
+
+#define TEKA_ICON "local.teka.Launcher"
+
+typedef struct {
+    GtkWindow *window;
+    GtkEntry *entry;
+    GtkListBox *list;
+    GtkScrolledWindow *scroll;
+    GtkLabel *message;
+    GPtrArray *catalog;
+    GStrv appimages;
+    GCancellable *appimage_scan;
+    GAppInfoMonitor *monitor;
+    gulong monitor_signal;
+    gboolean dirty;
+    gboolean default_renderer;
+} Launcher;
+
+static const char style[] =
+    "window.teka { background: transparent; box-shadow: none; }"
+    ".panel { background: rgba(25, 28, 35, 0.94); color: #f4f5f8;"
+    " border: 1px solid rgba(255,255,255,0.18); border-radius: 20px;"
+    " box-shadow: 0 8px 18px rgba(0,0,0,0.42); }"
+    ".query-bar { padding: 13px 19px; border-bottom: 1px solid rgba(255,255,255,0.12); }"
+    ".query-bar image { color: #c3c8d5; }"
+    ".query { background: transparent; color: #f4f5f8; border: 0;"
+    " box-shadow: none; outline: none; padding: 4px 0; font-size: 22px; }"
+    ".query placeholder { color: #b9bfcd; }"
+    ".results { background: transparent; color: #f4f5f8; padding: 7px 9px; }"
+    ".results row { min-height: 38px; padding: 3px 10px; border-radius: 8px; }"
+    ".results row:hover { background: rgba(255,255,255,0.08); }"
+    ".results row:selected { background: #345baa; color: white; }"
+    ".status { padding: 10px 19px; color: #d0d4df; }";
+
+static void fill_results(Launcher *launcher)
+{
+    gtk_list_box_remove_all(launcher->list);
+
+    if (launcher->dirty || !launcher->catalog) {
+        g_clear_pointer(&launcher->catalog, g_ptr_array_unref);
+        launcher->catalog = teka_catalog_load(launcher->appimages);
+        launcher->dirty = FALSE;
+    }
+
+    const char *query = gtk_editable_get_text(GTK_EDITABLE(launcher->entry));
+    g_autoptr(GPtrArray) matches = teka_catalog_search(launcher->catalog, query);
+    for (guint i = 0; i < matches->len; i++) {
+        TekaApp *app = g_ptr_array_index(matches, i);
+        GtkListBoxRow *row = GTK_LIST_BOX_ROW(gtk_list_box_row_new());
+        GtkWidget *content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+        GIcon *icon = app->info ? g_app_info_get_icon(app->info) : NULL;
+        GtkWidget *image = icon ? gtk_image_new_from_gicon(icon)
+                                : gtk_image_new_from_icon_name("application-x-executable");
+        gtk_image_set_pixel_size(GTK_IMAGE(image), 24);
+        gtk_box_append(GTK_BOX(content), image);
+
+        GtkWidget *name = gtk_label_new(app->name);
+        gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
+        gtk_label_set_xalign(GTK_LABEL(name), 0);
+        gtk_widget_set_hexpand(name, TRUE);
+        gtk_box_append(GTK_BOX(content), name);
+        gtk_list_box_row_set_child(row, content);
+        if (app->path) {
+            g_autofree char *display_path = g_filename_display_name(app->path);
+            gtk_widget_set_tooltip_text(GTK_WIDGET(row), display_path);
+        }
+        g_object_set_data(G_OBJECT(row), "teka-app", app);
+        gtk_list_box_append(launcher->list, GTK_WIDGET(row));
+    }
+
+    gtk_label_set_text(launcher->message, launcher->appimage_scan ? "Looking for AppImages…" : "No apps found");
+    gtk_widget_set_visible(GTK_WIDGET(launcher->message), matches->len == 0);
+    gtk_list_box_select_row(launcher->list, gtk_list_box_get_row_at_index(launcher->list, 0));
+    gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(launcher->scroll), 0);
+}
+
+static void scan_appimages(GTask *task, gpointer source, gpointer task_data,
+                           GCancellable *cancellable)
+{
+    (void)source;
+    (void)task_data;
+    g_task_return_pointer(task, teka_appimages_scan(cancellable), (GDestroyNotify)g_strfreev);
+}
+
+static void appimages_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    Launcher *launcher = data;
+    g_auto(GStrv) paths = g_task_propagate_pointer(G_TASK(result), NULL);
+    g_clear_object(&launcher->appimage_scan);
+
+    if (!paths)
+        return;
+
+    gboolean same = launcher->appimages
+        && g_strv_equal((const char * const *)paths, (const char * const *)launcher->appimages);
+    if (!same) {
+        g_clear_pointer(&launcher->appimages, g_strfreev);
+        launcher->appimages = g_steal_pointer(&paths);
+        launcher->dirty = TRUE;
+    }
+
+    if (!gtk_widget_get_visible(GTK_WIDGET(launcher->window)))
+        return;
+    if (same) {
+        if (g_str_equal(gtk_label_get_text(launcher->message), "Looking for AppImages…"))
+            gtk_label_set_text(launcher->message, "No apps found");
+        return;
+    }
+
+    GtkListBoxRow *previous = gtk_list_box_get_selected_row(launcher->list);
+    TekaApp *app = previous ? g_object_get_data(G_OBJECT(previous), "teka-app") : NULL;
+    g_autofree char *selected_id = app ? g_strdup(teka_app_id(app)) : NULL;
+    fill_results(launcher);
+
+    if (selected_id) {
+        for (GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(launcher->list));
+             row; row = gtk_widget_get_next_sibling(row)) {
+            TekaApp *candidate = g_object_get_data(G_OBJECT(row), "teka-app");
+            if (candidate && g_str_equal(teka_app_id(candidate), selected_id)) {
+                gtk_list_box_select_row(launcher->list, GTK_LIST_BOX_ROW(row));
+                break;
+            }
+        }
+    }
+}
+
+static void catalog_changed(GAppInfoMonitor *monitor, gpointer data)
+{
+    (void)monitor;
+    Launcher *launcher = data;
+    launcher->dirty = TRUE;
+    if (gtk_widget_get_visible(GTK_WIDGET(launcher->window)))
+        fill_results(launcher);
+}
+
+static void search_changed(GtkEditable *entry, gpointer data)
+{
+    (void)entry;
+    fill_results(data);
+}
+
+static void launch_row(GtkListBox *list, GtkListBoxRow *row, gpointer data)
+{
+    (void)list;
+    Launcher *launcher = data;
+    TekaApp *app = g_object_get_data(G_OBJECT(row), "teka-app");
+    GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(launcher->window));
+    g_autoptr(GdkAppLaunchContext) context = gdk_display_get_app_launch_context(display);
+    g_autoptr(GError) error = NULL;
+    if (launcher->default_renderer)
+        g_app_launch_context_unsetenv(G_APP_LAUNCH_CONTEXT(context), "GSK_RENDERER");
+
+    if (teka_app_launch(app, G_APP_LAUNCH_CONTEXT(context), &error)) {
+        gtk_widget_set_visible(GTK_WIDGET(launcher->window), FALSE);
+    } else {
+        g_autofree char *message = g_strdup_printf("Could not open %s",
+                                                   app->name);
+        gtk_label_set_text(launcher->message, message);
+        gtk_widget_set_visible(GTK_WIDGET(launcher->message), TRUE);
+        g_printerr("%s: %s\n", message, error->message);
+    }
+}
+
+static void entry_activate(GtkEntry *entry, gpointer data)
+{
+    (void)entry;
+    Launcher *launcher = data;
+    GtkListBoxRow *row = gtk_list_box_get_selected_row(launcher->list);
+    if (row)
+        launch_row(launcher->list, row, launcher);
+}
+
+static gboolean handle_key(GtkEventControllerKey *controller, guint key, guint code,
+                           GdkModifierType modifiers, gpointer data)
+{
+    (void)controller;
+    (void)code;
+    Launcher *launcher = data;
+
+    if (key == GDK_KEY_Escape) {
+        gtk_widget_set_visible(GTK_WIDGET(launcher->window), FALSE);
+        return TRUE;
+    }
+    if ((modifiers & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK))
+        || (key != GDK_KEY_Up && key != GDK_KEY_Down))
+        return FALSE;
+
+    GtkListBoxRow *selected = gtk_list_box_get_selected_row(launcher->list);
+    int index = selected ? gtk_list_box_row_get_index(selected) : -1;
+    int next = index + (key == GDK_KEY_Down ? 1 : -1);
+    GtkListBoxRow *row = gtk_list_box_get_row_at_index(launcher->list, next);
+    if (!row)
+        return TRUE;
+
+    gtk_list_box_select_row(launcher->list, row);
+    graphene_rect_t bounds;
+    if (gtk_widget_compute_bounds(GTK_WIDGET(row), GTK_WIDGET(launcher->list), &bounds)) {
+        GtkAdjustment *adjustment = gtk_scrolled_window_get_vadjustment(launcher->scroll);
+        gtk_adjustment_clamp_page(adjustment, bounds.origin.y,
+                                  bounds.origin.y + bounds.size.height);
+    }
+    return TRUE;
+}
+
+/* GTK 4 deprecates X11-specific APIs, but still provides the X11 backend. */
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+
+static void prepare_x11(GtkWidget *widget, gpointer data)
+{
+    (void)data;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
+    if (!GDK_IS_X11_SURFACE(surface))
+        return;
+
+    Display *display = gdk_x11_display_get_xdisplay(gdk_surface_get_display(surface));
+    Window window = gdk_x11_surface_get_xid(surface);
+    /* A managed dialog can receive keyboard focus from the compositor. */
+    Atom kind = XInternAtom(display, "_NET_WM_WINDOW_TYPE", False);
+    Atom dialog = XInternAtom(display, "_NET_WM_WINDOW_TYPE_DIALOG", False);
+    XChangeProperty(display, window, kind, XA_ATOM, 32, PropModeReplace,
+                    (unsigned char *)&dialog, 1);
+    gdk_x11_surface_set_skip_pager_hint(surface, TRUE);
+}
+
+static void center_x11(GtkWindow *window)
+{
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(window));
+    if (!GDK_IS_X11_SURFACE(surface))
+        return;
+
+    GdkDisplay *gdk_display = gdk_surface_get_display(surface);
+    Display *display = gdk_x11_display_get_xdisplay(gdk_display);
+    Window xid = gdk_x11_surface_get_xid(surface);
+    XWindowAttributes attributes;
+    if (!XGetWindowAttributes(display, xid, &attributes))
+        return;
+
+    Window root, child;
+    int px, py, local_x, local_y;
+    unsigned int mask;
+    gboolean have_pointer = XQueryPointer(display, attributes.root, &root, &child,
+                                           &px, &py, &local_x, &local_y, &mask);
+    GdkRectangle area = {0, 0, WidthOfScreen(attributes.screen), HeightOfScreen(attributes.screen)};
+    GListModel *monitors = gdk_display_get_monitors(gdk_display);
+
+    for (guint i = 0; i < g_list_model_get_n_items(monitors); i++) {
+        g_autoptr(GdkMonitor) monitor = g_list_model_get_item(monitors, i);
+        GdkRectangle geometry;
+        gdk_monitor_get_geometry(monitor, &geometry);
+        int scale = gdk_monitor_get_scale_factor(monitor);
+        GdkRectangle candidate = {geometry.x * scale, geometry.y * scale,
+                                  geometry.width * scale, geometry.height * scale};
+        if (i == 0)
+            area = candidate;
+        if (have_pointer && gdk_rectangle_contains_point(&candidate, px, py)) {
+            area = candidate;
+            break;
+        }
+    }
+
+    int width = attributes.width, height = attributes.height;
+    if (width <= 1 || height <= 1) {
+        /* GTK can still be negotiating the initial size when X11 maps the window. */
+        gtk_window_get_default_size(window, &width, &height);
+        int scale = gdk_surface_get_scale_factor(surface);
+        width *= scale;
+        height *= scale;
+    }
+
+    gdk_x11_display_error_trap_push(gdk_display);
+    XMoveWindow(display, xid, area.x + (area.width - width) / 2,
+                             area.y + (area.height - height) / 2);
+    gdk_x11_display_error_trap_pop_ignored(gdk_display);
+    XFlush(display);
+}
+
+G_GNUC_END_IGNORE_DEPRECATIONS
+
+static void create_window(GtkApplication *application, Launcher *launcher)
+{
+    GtkWindow *window = GTK_WINDOW(gtk_application_window_new(application));
+    launcher->window = window;
+    gtk_window_set_title(window, "Teka");
+    gtk_window_set_icon_name(window, TEKA_ICON);
+    gtk_window_set_default_size(window, 652, 374);
+    gtk_window_set_resizable(window, FALSE);
+    gtk_window_set_decorated(window, FALSE);
+    gtk_window_set_hide_on_close(window, TRUE);
+    gtk_widget_add_css_class(GTK_WIDGET(window), "teka");
+    g_signal_connect(window, "realize", G_CALLBACK(prepare_x11), NULL);
+
+    g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(css, style);
+    gtk_style_context_add_provider_for_display(gtk_widget_get_display(GTK_WIDGET(window)),
+        GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(panel, "panel");
+    gtk_widget_set_margin_top(panel, 16);
+    gtk_widget_set_margin_bottom(panel, 26);
+    gtk_widget_set_margin_start(panel, 20);
+    gtk_widget_set_margin_end(panel, 20);
+    gtk_window_set_child(window, panel);
+
+    GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_add_css_class(bar, "query-bar");
+    GtkIconTheme *icons = gtk_icon_theme_get_for_display(gtk_widget_get_display(GTK_WIDGET(window)));
+    gtk_icon_theme_add_resource_path(icons, "/local/teka/Launcher/icons");
+    GtkWidget *icon = gtk_image_new_from_icon_name(TEKA_ICON);
+    gtk_image_set_pixel_size(GTK_IMAGE(icon), 28);
+    gtk_box_append(GTK_BOX(bar), icon);
+    launcher->entry = GTK_ENTRY(gtk_entry_new());
+    gtk_entry_set_placeholder_text(launcher->entry, "Search apps");
+    gtk_widget_set_hexpand(GTK_WIDGET(launcher->entry), TRUE);
+    gtk_widget_add_css_class(GTK_WIDGET(launcher->entry), "query");
+    gtk_box_append(GTK_BOX(bar), GTK_WIDGET(launcher->entry));
+    gtk_box_append(GTK_BOX(panel), bar);
+
+    launcher->scroll = GTK_SCROLLED_WINDOW(gtk_scrolled_window_new());
+    gtk_widget_set_vexpand(GTK_WIDGET(launcher->scroll), TRUE);
+    gtk_scrolled_window_set_policy(launcher->scroll, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    launcher->list = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_widget_add_css_class(GTK_WIDGET(launcher->list), "results");
+    gtk_scrolled_window_set_child(launcher->scroll, GTK_WIDGET(launcher->list));
+    gtk_box_append(GTK_BOX(panel), GTK_WIDGET(launcher->scroll));
+
+    launcher->message = GTK_LABEL(gtk_label_new(NULL));
+    gtk_label_set_xalign(launcher->message, 0);
+    gtk_widget_add_css_class(GTK_WIDGET(launcher->message), "status");
+    gtk_box_append(GTK_BOX(panel), GTK_WIDGET(launcher->message));
+
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(handle_key), launcher);
+    gtk_widget_add_controller(GTK_WIDGET(window), keys);
+    g_signal_connect(launcher->entry, "changed", G_CALLBACK(search_changed), launcher);
+    g_signal_connect(launcher->entry, "activate", G_CALLBACK(entry_activate), launcher);
+    g_signal_connect(launcher->list, "row-activated", G_CALLBACK(launch_row), launcher);
+
+    launcher->monitor = g_app_info_monitor_get();
+    launcher->monitor_signal = g_signal_connect(launcher->monitor, "changed",
+                                                 G_CALLBACK(catalog_changed), launcher);
+}
+
+static void activate(GtkApplication *application, gpointer data)
+{
+    Launcher *launcher = data;
+    if (!launcher->window)
+        create_window(application, launcher);
+
+    GtkWidget *window = GTK_WIDGET(launcher->window);
+    if (gtk_widget_get_visible(window)) {
+        gtk_widget_set_visible(window, FALSE);
+        return;
+    }
+
+    if (!launcher->appimage_scan) {
+        launcher->appimage_scan = g_cancellable_new();
+        g_autoptr(GTask) scan = g_task_new(NULL, launcher->appimage_scan, appimages_ready, launcher);
+        g_task_run_in_thread(scan, scan_appimages);
+    }
+    if (*gtk_editable_get_text(GTK_EDITABLE(launcher->entry)))
+        gtk_editable_set_text(GTK_EDITABLE(launcher->entry), "");
+    else if (!launcher->catalog || launcher->dirty)
+        fill_results(launcher);
+    gtk_window_set_focus(launcher->window, GTK_WIDGET(launcher->entry));
+    gtk_window_present(launcher->window);
+    center_x11(launcher->window);
+}
+
+static int command_line(GApplication *application, GApplicationCommandLine *command, gpointer data)
+{
+    (void)data;
+    GVariantDict *options = g_application_command_line_get_options_dict(command);
+    if (g_variant_dict_contains(options, "quit"))
+        g_application_quit(application);
+    else
+        g_application_activate(application);
+    return 0;
+}
+
+static int list_apps(const char *query)
+{
+    g_auto(GStrv) paths = teka_appimages_scan(NULL);
+    g_autoptr(GPtrArray) catalog = teka_catalog_load(paths);
+    g_autoptr(GPtrArray) matches = teka_catalog_search(catalog, query);
+    for (guint i = 0; i < matches->len; i++) {
+        TekaApp *app = g_ptr_array_index(matches, i);
+        printf("%s\t%s\n", app->name, teka_app_id(app));
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    setlocale(LC_CTYPE, "");
+    gtk_disable_setlocale();
+    if (argc > 1 && g_str_equal(argv[1], "--list")) {
+        if (argc > 3) {
+            g_printerr("Usage: teka --list [query]\n");
+            return 2;
+        }
+        return list_apps(argc == 3 ? argv[2] : "");
+    }
+
+    if (argc > 1 && g_str_has_prefix(argv[1], "--shortcut=")) {
+        if (argc == 2)
+            return teka_shortcut(argv[1] + sizeof("--shortcut=") - 1);
+        g_printerr("Usage: teka --shortcut [key or combination]\n");
+        return 2;
+    }
+
+    if (argc > 1 && g_str_equal(argv[1], "--shortcut")) {
+        if (argc > 3) {
+            g_printerr("Usage: teka --shortcut [key or combination]\n");
+            return 2;
+        }
+        return teka_shortcut(argc == 3 ? argv[2] : "");
+    }
+
+    if (g_getenv("DISPLAY") && !g_getenv("GDK_BACKEND"))
+        gdk_set_allowed_backends("x11,wayland");
+
+    Launcher launcher = {0};
+    if (!g_getenv("GSK_RENDERER"))
+        launcher.default_renderer = g_setenv("GSK_RENDERER", "cairo", FALSE);
+    g_autoptr(GtkApplication) application =
+        gtk_application_new("local.teka.Launcher", G_APPLICATION_HANDLES_COMMAND_LINE);
+    g_application_add_main_option(G_APPLICATION(application), "quit", 0, 0,
+                                  G_OPTION_ARG_NONE, "Quit Teka", NULL);
+    g_application_add_main_option(G_APPLICATION(application), "list", 0, 0,
+                                  G_OPTION_ARG_NONE, "List or search installed apps", NULL);
+    g_application_add_main_option(G_APPLICATION(application), "shortcut", 0, 0,
+                                  G_OPTION_ARG_STRING, "Set the global shortcut in GNOME", "[key or combination]");
+    g_signal_connect(application, "activate", G_CALLBACK(activate), &launcher);
+    g_signal_connect(application, "command-line", G_CALLBACK(command_line), &launcher);
+    int status = g_application_run(G_APPLICATION(application), argc, argv);
+    if (launcher.monitor) {
+        g_signal_handler_disconnect(launcher.monitor, launcher.monitor_signal);
+        g_object_unref(launcher.monitor);
+    }
+    if (launcher.appimage_scan) {
+        g_cancellable_cancel(launcher.appimage_scan);
+        g_object_unref(launcher.appimage_scan);
+    }
+    g_clear_pointer(&launcher.appimages, g_strfreev);
+    g_clear_pointer(&launcher.catalog, g_ptr_array_unref);
+    return status;
+}

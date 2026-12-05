@@ -1,0 +1,5 @@
+<gresources>
+  <gresource prefix="/local/teka/Launcher/icons">
+    <file>local.teka.Launcher.svg</file>
+  </gresource>
+</gresources>

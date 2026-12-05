@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Teka
+Comment=Find and open installed applications
+Exec=teka
+Icon=local.teka.Launcher
+Terminal=false
+NoDisplay=true
+Categories=Utility;
