@@ -28,13 +28,13 @@ desktop "$fixture/system" deleted 'Deleted App'
 desktop "$XDG_DATA_HOME" deleted 'Deleted App' 'Hidden=true'
 
 launcher=${1:-./build/teka}
-test -x "$launcher" || { printf 'Executável ausente: %s\n' "$launcher" >&2; exit 1; }
+test -x "$launcher" || { printf 'Launcher executable not found: %s\n' "$launcher" >&2; exit 1; }
 
 test "$("$launcher" --list)" = "$(printf 'Éditor Local\teditor.desktop\nVideo Player\torg.test.Player.desktop')"
 test "$("$launcher" --list 'eDiTor escrita')" = "$(printf 'Éditor Local\teditor.desktop')"
 test "$("$launcher" --list org.test.player)" = "$(printf 'Video Player\torg.test.Player.desktop')"
 test -z "$("$launcher" --list nonexistent)"
-printf 'Catálogo XDG e busca: OK\n'
+printf 'XDG catalog and search: OK\n'
 
 mkdir -p "$TEKA_APPIMAGE_DIRS/nested" "$TEKA_APPIMAGE_DIRS/.hidden"
 printf '\177ELF\002\001\001\000AI\002' >"$TEKA_APPIMAGE_DIRS/nested/Éditor Portable.AppImage"
