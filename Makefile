@@ -3,15 +3,15 @@ PKG_CONFIG ?= pkg-config
 PREFIX ?= /usr
 BUILD_DIR ?= build
 CFLAGS ?= -O2
-SOURCES = source/main.c source/catalog.c source/appimage.c source/commands.c source/shortcut.c source/shortcut-portal.c
+SOURCES = source/main.c source/catalog.c source/appimage.c source/commands.c source/shortcut.c source/shortcut-portal.c source/appearance.c
 RESOURCES = $(BUILD_DIR)/teka-resources.c
-HEADERS = source/catalog.h source/appimage.h source/commands.h source/shortcut.h source/shortcut-portal.h
+HEADERS = source/catalog.h source/appimage.h source/commands.h source/shortcut.h source/shortcut-portal.h source/appearance.h
 PACKAGES = gtk4-x11 gio-unix-2.0 x11 libportal
 
 .PHONY: all test test-media install clean
 all: $(BUILD_DIR)/teka
 
-$(RESOURCES): data/teka.gresource.xml data/local.teka.Launcher.svg
+$(RESOURCES): data/teka.gresource.xml data/local.teka.Launcher.svg data/config.ini
 	install -d "$(BUILD_DIR)"
 	glib-compile-resources --generate-source --sourcedir=data --target="$@" "$<"
 

@@ -23,6 +23,27 @@ make
 ./build/teka
 ```
 
+## Appearance
+
+When you first open the launcher, Teka creates
+`~/.config/teka/config.ini` (or `$XDG_CONFIG_HOME/teka/config.ini`).
+Edit the values under `[Appearance]` and reopen the launcher to apply them.
+
+```ini
+[Appearance]
+accent-color=#345baa
+panel-top=#184482
+panel-middle=#091831
+panel-bottom=#000000
+panel-opacity=0.80
+logo-color=#a0ccfa
+```
+
+`accent-color` sets the selected row's background. The three panel colors
+control the gradient, and `panel-opacity` ranges from 0 (transparent) to
+1 (opaque). `logo-color` sets the main face of the logo beside the search
+field. Use six-digit hex colors. Missing or invalid values use the defaults.
+
 ## Find and open apps
 
 | Key | Action |

@@ -2,6 +2,7 @@
 #include "commands.h"
 #include "appimage.h"
 #include "shortcut.h"
+#include "appearance.h"
 #include <gtk/gtk.h>
 #include <gdk/x11/gdkx.h>
 #include <X11/Xlib.h>
@@ -31,8 +32,8 @@ typedef struct {
 
 static const char style[] =
     "window.teka { background: transparent; box-shadow: none; }"
-    ".panel { background: linear-gradient(to bottom, rgba(24,68,130,0.80),"
-    " rgba(9,24,49,0.80) 56%, rgba(0,0,0,0.80)); color: #f4f5f8;"
+    ".panel { background: linear-gradient(to bottom, @teka_panel_top,"
+    " @teka_panel_middle 56%, @teka_panel_bottom); color: #f4f5f8;"
     " border: 1px solid rgba(255,255,255,0.18); border-radius: 20px;"
     " box-shadow: 0 8px 18px rgba(0,0,0,0.42); }"
     ".query-bar { padding: 13px 19px; border-bottom: 1px solid rgba(255,255,255,0.12); }"
@@ -43,7 +44,7 @@ static const char style[] =
     ".results { background: transparent; color: #f4f5f8; padding: 7px 9px; }"
     ".results row { min-height: 38px; padding: 3px 10px; border-radius: 8px; }"
     ".results row:hover { background: rgba(255,255,255,0.08); }"
-    ".results row:selected { background: #345baa; color: white; }"
+    ".results row:selected { background: @teka_accent; color: white; }"
     ".results-scroll > scrollbar.vertical { background: transparent;"
     " border: solid transparent; border-width: 0 0 0 1px; transition: none; }"
     ".results-scroll > scrollbar.vertical > range > trough > slider {"
@@ -510,7 +511,10 @@ static void create_window(GtkApplication *application, Launcher *launcher)
     g_signal_connect(window, "notify::visible", G_CALLBACK(window_visibility_changed), launcher);
 
     g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
-    gtk_css_provider_load_from_string(css, style);
+    g_autoptr(GKeyFile) config = teka_appearance_config();
+    g_autofree char *colors = teka_appearance_colors(config);
+    g_autofree char *appearance = g_strconcat(colors, style, NULL);
+    gtk_css_provider_load_from_string(css, appearance);
     gtk_style_context_add_provider_for_display(gtk_widget_get_display(GTK_WIDGET(window)),
         GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
@@ -526,7 +530,9 @@ static void create_window(GtkApplication *application, Launcher *launcher)
     gtk_widget_add_css_class(bar, "query-bar");
     GtkIconTheme *icons = gtk_icon_theme_get_for_display(gtk_widget_get_display(GTK_WIDGET(window)));
     gtk_icon_theme_add_resource_path(icons, "/local/teka/Launcher/icons");
-    GtkWidget *icon = gtk_image_new_from_icon_name(TEKA_ICON);
+    g_autoptr(GdkTexture) logo = teka_appearance_logo(config);
+    GtkWidget *icon = logo ? gtk_image_new_from_paintable(GDK_PAINTABLE(logo))
+                           : gtk_image_new_from_icon_name(TEKA_ICON);
     gtk_image_set_pixel_size(GTK_IMAGE(icon), 28);
     gtk_box_append(GTK_BOX(bar), icon);
     launcher->entry = GTK_ENTRY(gtk_entry_new());
