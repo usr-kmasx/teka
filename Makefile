@@ -38,6 +38,8 @@ install: all
 	install -Dm755 "$(BUILD_DIR)/teka" "$(DESTDIR)$(PREFIX)/bin/teka"
 	install -Dm644 data/local.teka.Launcher.desktop "$(DESTDIR)$(PREFIX)/share/applications/local.teka.Launcher.desktop"
 	install -Dm644 data/local.teka.Launcher.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/local.teka.Launcher.svg"
+	install -d "$(DESTDIR)$(PREFIX)/share/systemd/user"
+	sed 's|@PREFIX@|$(PREFIX)|g' data/teka.service > "$(DESTDIR)$(PREFIX)/share/systemd/user/teka.service"
 
 clean:
 	rm -f "$(BUILD_DIR)/teka" "$(BUILD_DIR)/test-media" "$(RESOURCES)"

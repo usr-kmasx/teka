@@ -1,0 +1,11 @@
+[Unit]
+Description=Teka launcher
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=local.teka.Launcher
+ExecStart="@PREFIX@/bin/teka" --resident
+
+[Install]
+WantedBy=graphical-session.target

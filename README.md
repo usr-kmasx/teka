@@ -4,8 +4,8 @@
 
 Teka is a keyboard-driven launcher for Arch Linux, built with C and GTK 4.
 Search for apps, Desktop shortcuts, and standalone AppImages, or use commands
-for media playback, system volume, and web search. The translucent launcher
-exits when dismissed, freeing its window resources between uses.
+for media playback, system volume, and web search. The translucent launcher can exit when dismissed or stay ready in a user
+service for faster reopening.
 
 ## Install on Arch Linux
 
@@ -22,6 +22,20 @@ If the dependencies are already installed, you can build and run Teka locally.
 make
 ./build/teka
 ```
+
+## Faster startup
+
+Enable the systemd user service to keep a hidden launcher ready during your
+graphical session. Your existing shortcut and the `teka` command still open
+and close the window.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now teka.service
+```
+
+To return to on-demand startup, run
+`systemctl --user disable --now teka.service`.
 
 ## Appearance
 

@@ -15,6 +15,10 @@
 typedef struct {
     GtkWindow *window;
     GtkEntry *entry;
+    GtkImage *logo;
+    GtkCssProvider *css;
+    char *appearance;
+    gboolean resident;
     GtkListBox *list;
     GtkScrolledWindow *scroll;
     GtkLabel *message;
@@ -28,6 +32,7 @@ typedef struct {
     gulong monitor_signal;
     gboolean dirty;
     gboolean default_renderer;
+    gboolean software_graphics;
 } Launcher;
 
 static const char style[] =
@@ -241,7 +246,8 @@ static void media_ready(GObject *source, GAsyncResult *result, gpointer data)
 
     if (!gtk_widget_get_visible(GTK_WIDGET(launcher->window))) {
         GtkApplication *app = gtk_window_get_application(launcher->window);
-        g_application_quit(G_APPLICATION(app));
+        if (!launcher->resident)
+            g_application_quit(G_APPLICATION(app));
         return;
     }
     if (launcher->media_generation != launcher->query_generation)
@@ -296,6 +302,8 @@ static GdkAppLaunchContext *launch_context(Launcher *launcher)
     GdkAppLaunchContext *context = gdk_display_get_app_launch_context(display);
     if (launcher->default_renderer)
         g_app_launch_context_unsetenv(G_APP_LAUNCH_CONTEXT(context), "GSK_RENDERER");
+    if (launcher->software_graphics)
+        g_app_launch_context_unsetenv(G_APP_LAUNCH_CONTEXT(context), "GDK_DISABLE");
     return context;
 }
 
@@ -491,8 +499,35 @@ static void window_visibility_changed(GtkWindow *window, GParamSpec *property, g
     (void)property;
     Launcher *launcher = data;
     GtkApplication *app = gtk_window_get_application(window);
-    if (app && !launcher->media_request && !gtk_widget_get_visible(GTK_WIDGET(window)))
+    if (gtk_widget_get_visible(GTK_WIDGET(window)))
+        return;
+
+    if (launcher->resident) {
+        gtk_list_box_remove_all(launcher->list);
+        g_clear_pointer(&launcher->catalog, g_ptr_array_unref);
+    } else if (app && !launcher->media_request) {
         g_application_quit(G_APPLICATION(app));
+    }
+}
+
+static void load_appearance(Launcher *launcher)
+{
+    g_autoptr(GKeyFile) config = teka_appearance_config();
+    g_autofree char *appearance = g_key_file_to_data(config, NULL, NULL);
+    if (g_strcmp0(appearance, launcher->appearance) == 0)
+        return;
+
+    g_free(launcher->appearance);
+    launcher->appearance = g_steal_pointer(&appearance);
+    g_autofree char *colors = teka_appearance_colors(config);
+    g_autofree char *css = g_strconcat(colors, style, NULL);
+    gtk_css_provider_load_from_string(launcher->css, css);
+
+    g_autoptr(GdkTexture) logo = teka_appearance_logo(config);
+    if (logo)
+        gtk_image_set_from_paintable(launcher->logo, GDK_PAINTABLE(logo));
+    else
+        gtk_image_set_from_icon_name(launcher->logo, TEKA_ICON);
 }
 
 static void create_window(GtkApplication *application, Launcher *launcher)
@@ -510,13 +545,9 @@ static void create_window(GtkApplication *application, Launcher *launcher)
     g_signal_connect(window, "notify::is-active", G_CALLBACK(window_activation_changed), NULL);
     g_signal_connect(window, "notify::visible", G_CALLBACK(window_visibility_changed), launcher);
 
-    g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
-    g_autoptr(GKeyFile) config = teka_appearance_config();
-    g_autofree char *colors = teka_appearance_colors(config);
-    g_autofree char *appearance = g_strconcat(colors, style, NULL);
-    gtk_css_provider_load_from_string(css, appearance);
+    launcher->css = gtk_css_provider_new();
     gtk_style_context_add_provider_for_display(gtk_widget_get_display(GTK_WIDGET(window)),
-        GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        GTK_STYLE_PROVIDER(launcher->css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
     GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(panel, "panel");
@@ -530,11 +561,10 @@ static void create_window(GtkApplication *application, Launcher *launcher)
     gtk_widget_add_css_class(bar, "query-bar");
     GtkIconTheme *icons = gtk_icon_theme_get_for_display(gtk_widget_get_display(GTK_WIDGET(window)));
     gtk_icon_theme_add_resource_path(icons, "/local/teka/Launcher/icons");
-    g_autoptr(GdkTexture) logo = teka_appearance_logo(config);
-    GtkWidget *icon = logo ? gtk_image_new_from_paintable(GDK_PAINTABLE(logo))
-                           : gtk_image_new_from_icon_name(TEKA_ICON);
-    gtk_image_set_pixel_size(GTK_IMAGE(icon), 28);
-    gtk_box_append(GTK_BOX(bar), icon);
+    launcher->logo = GTK_IMAGE(gtk_image_new());
+    gtk_image_set_pixel_size(launcher->logo, 28);
+    gtk_box_append(GTK_BOX(bar), GTK_WIDGET(launcher->logo));
+    load_appearance(launcher);
     launcher->entry = GTK_ENTRY(gtk_entry_new());
     gtk_entry_set_placeholder_text(launcher->entry, "Search apps");
     gtk_widget_set_hexpand(GTK_WIDGET(launcher->entry), TRUE);
@@ -581,6 +611,9 @@ static void activate(GtkApplication *application, gpointer data)
         return;
     }
 
+    if (launcher->resident)
+        load_appearance(launcher);
+
     if (!launcher->appimage_scan) {
         launcher->appimage_scan = g_cancellable_new();
         g_autoptr(GTask) scan = g_task_new(NULL, launcher->appimage_scan, appimages_ready, launcher);
@@ -598,12 +631,21 @@ static void activate(GtkApplication *application, gpointer data)
 
 static int command_line(GApplication *application, GApplicationCommandLine *command, gpointer data)
 {
-    (void)data;
+    Launcher *launcher = data;
     GVariantDict *options = g_application_command_line_get_options_dict(command);
-    if (g_variant_dict_contains(options, "quit"))
+    if (g_variant_dict_contains(options, "quit")) {
         g_application_quit(application);
-    else
+    } else if (g_variant_dict_contains(options, "resident")) {
+        if (!launcher->resident) {
+            launcher->resident = TRUE;
+            g_application_hold(application);
+            if (!launcher->window)
+                create_window(GTK_APPLICATION(application), launcher);
+            gtk_widget_realize(GTK_WIDGET(launcher->window));
+        }
+    } else {
         g_application_activate(application);
+    }
     return 0;
 }
 
@@ -662,8 +704,15 @@ int main(int argc, char **argv)
     Launcher launcher = {0};
     if (!g_getenv("GSK_RENDERER"))
         launcher.default_renderer = g_setenv("GSK_RENDERER", "cairo", FALSE);
+    if (argc == 2 && g_str_equal(argv[1], "--resident") &&
+        g_getenv("GDK_DISABLE") == NULL && g_strcmp0(g_getenv("GSK_RENDERER"), "cairo") == 0) {
+        /* Cairo needs no hardware renderer. Avoid loading GPU drivers in the resident process. */
+        launcher.software_graphics = g_setenv("GDK_DISABLE", "gl,vulkan", FALSE);
+    }
     g_autoptr(GtkApplication) application =
         gtk_application_new("local.teka.Launcher", G_APPLICATION_HANDLES_COMMAND_LINE);
+    g_application_add_main_option(G_APPLICATION(application), "resident", 0, 0,
+                                  G_OPTION_ARG_NONE, "Keep the launcher ready in the background", NULL);
     g_application_add_main_option(G_APPLICATION(application), "quit", 0, 0,
                                   G_OPTION_ARG_NONE, "Quit Teka", NULL);
     g_application_add_main_option(G_APPLICATION(application), "list", 0, 0,
@@ -689,5 +738,7 @@ int main(int argc, char **argv)
     }
     g_clear_pointer(&launcher.appimages, g_strfreev);
     g_clear_pointer(&launcher.catalog, g_ptr_array_unref);
+    g_clear_object(&launcher.css);
+    g_free(launcher.appearance);
     return status;
 }
