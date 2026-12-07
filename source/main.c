@@ -12,6 +12,10 @@
 
 #define TEKA_ICON "local.teka.Launcher"
 
+static const char *const session_variables[] = {
+    "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE",
+};
+
 typedef struct {
     GtkWindow *window;
     GtkEntry *entry;
@@ -33,6 +37,7 @@ typedef struct {
     gboolean dirty;
     gboolean default_renderer;
     gboolean software_graphics;
+    char *launch_environment[G_N_ELEMENTS(session_variables)];
 } Launcher;
 
 static const char style[] =
@@ -304,6 +309,11 @@ static GdkAppLaunchContext *launch_context(Launcher *launcher)
         g_app_launch_context_unsetenv(G_APP_LAUNCH_CONTEXT(context), "GSK_RENDERER");
     if (launcher->software_graphics)
         g_app_launch_context_unsetenv(G_APP_LAUNCH_CONTEXT(context), "GDK_DISABLE");
+    for (gsize i = 0; i < G_N_ELEMENTS(session_variables); i++) {
+        if (launcher->launch_environment[i] && *launcher->launch_environment[i])
+            g_app_launch_context_setenv(G_APP_LAUNCH_CONTEXT(context),
+                                        session_variables[i], launcher->launch_environment[i]);
+    }
     return context;
 }
 
@@ -644,6 +654,12 @@ static int command_line(GApplication *application, GApplicationCommandLine *comm
             gtk_widget_realize(GTK_WIDGET(launcher->window));
         }
     } else {
+        /* At login the service can start before the desktop exports its displays. */
+        for (gsize i = 0; i < G_N_ELEMENTS(session_variables); i++) {
+            g_free(launcher->launch_environment[i]);
+            launcher->launch_environment[i] = g_strdup(
+                g_application_command_line_getenv(command, session_variables[i]));
+        }
         g_application_activate(application);
     }
     return 0;
@@ -710,7 +726,8 @@ int main(int argc, char **argv)
         launcher.software_graphics = g_setenv("GDK_DISABLE", "gl,vulkan", FALSE);
     }
     g_autoptr(GtkApplication) application =
-        gtk_application_new("local.teka.Launcher", G_APPLICATION_HANDLES_COMMAND_LINE);
+        gtk_application_new("local.teka.Launcher",
+                            G_APPLICATION_HANDLES_COMMAND_LINE | G_APPLICATION_SEND_ENVIRONMENT);
     g_application_add_main_option(G_APPLICATION(application), "resident", 0, 0,
                                   G_OPTION_ARG_NONE, "Keep the launcher ready in the background", NULL);
     g_application_add_main_option(G_APPLICATION(application), "quit", 0, 0,
@@ -740,5 +757,7 @@ int main(int argc, char **argv)
     g_clear_pointer(&launcher.catalog, g_ptr_array_unref);
     g_clear_object(&launcher.css);
     g_free(launcher.appearance);
+    for (gsize i = 0; i < G_N_ELEMENTS(session_variables); i++)
+        g_free(launcher.launch_environment[i]);
     return status;
 }

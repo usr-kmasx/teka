@@ -6,6 +6,8 @@ PartOf=graphical-session.target
 Type=dbus
 BusName=local.teka.Launcher
 ExecStart="@PREFIX@/bin/teka" --resident
+# Apps started by the launcher must stay open when Teka stops.
+KillMode=process
 
 [Install]
 WantedBy=graphical-session.target
